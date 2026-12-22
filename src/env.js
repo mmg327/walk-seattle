@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 
 export class Environment {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, mobile = false) {
     this.scene = scene;
     this.renderer = renderer;
     this.hour = 13.5;
@@ -20,7 +20,7 @@ export class Environment {
     scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xffffff, 2.2);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
     const sc = this.sun.shadow.camera;
     sc.left = -90; sc.right = 90; sc.top = 90; sc.bottom = -90; sc.near = 1; sc.far = 900;
     this.sun.shadow.bias = -0.0004;

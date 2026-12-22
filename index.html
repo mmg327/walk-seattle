@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Walk Around Seattle</title>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
@@ -27,6 +27,16 @@
     <div id="help">
       <b>WASD</b> walk · <b>Shift</b> jog · <b>Drag</b> look · <b>Wheel</b> zoom<br />
       <b>V</b> first-person · <b>R</b> rain · <b>T</b> time speed · <b>[ ]</b> change hour · <b>M</b> big map · <b>H</b> hide help
+    </div>
+    <div id="touch-ui">
+      <div id="joy"><div id="joy-knob"></div></div>
+      <div id="touch-btns">
+        <button id="btn-map" title="Map">🗺️</button>
+        <button id="btn-view" title="1st/3rd person">👁️</button>
+        <button id="btn-rain" title="Rain">🌧️</button>
+        <button id="btn-hour" title="+2 hours">🕒</button>
+        <button id="btn-jog" title="Jog">🏃</button>
+      </div>
     </div>
     <canvas id="minimap" width="200" height="200"></canvas>
     <div id="toast"></div>

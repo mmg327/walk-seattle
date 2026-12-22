@@ -57,6 +57,7 @@ export class Player {
     this.phase = 0; this.speed = 0;
     this.keys = new Set();
     this.dragging = false;
+    this.joyX = 0; this.joyY = 0; this.jogToggle = false;
 
     addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT') return;
@@ -83,17 +84,41 @@ export class Player {
       if (this.firstPerson) return;
       this.dist = THREE.MathUtils.clamp(this.dist * Math.exp(e.deltaY * 0.001), 2.2, 120);
     }, { passive: false });
-    // basic touch: drag to look, two-finger hold to walk forward
-    let t0 = null;
-    dom.addEventListener('touchstart', (e) => { t0 = [e.touches[0].clientX, e.touches[0].clientY]; if (e.touches.length > 1) this.keys.add('KeyW'); });
+    // touch look + pinch-to-zoom (supports simultaneous virtual joystick)
+    let lookId = null, lx = 0, ly = 0, pinchD = 0;
+    const findTouch = (list, id) => { for (const t of list) if (t.identifier === id) return t; return null; };
+    dom.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      if (e.touches.length === 2) {
+        pinchD = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        lookId = null;
+      } else if (e.touches.length === 1 && lookId === null) {
+        const t = e.changedTouches[0];
+        lookId = t.identifier; lx = t.clientX; ly = t.clientY;
+      }
+    }, { passive: false });
     dom.addEventListener('touchmove', (e) => {
-      if (!t0) return;
-      const x = e.touches[0].clientX, y = e.touches[0].clientY;
-      this.yaw -= (x - t0[0]) * 0.006;
-      this.pitch = THREE.MathUtils.clamp(this.pitch + (y - t0[1]) * 0.004, -0.25, 1.45);
-      t0 = [x, y];
-    });
-    dom.addEventListener('touchend', (e) => { if (e.touches.length < 2) this.keys.delete('KeyW'); if (!e.touches.length) t0 = null; });
+      e.preventDefault();
+      if (e.touches.length === 2) {
+        const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        if (pinchD > 0 && !this.firstPerson) {
+          this.dist = THREE.MathUtils.clamp(this.dist * (pinchD / Math.max(1, d)), 2.2, 120);
+        }
+        pinchD = d;
+        return;
+      }
+      const t = findTouch(e.touches, lookId);
+      if (!t) return;
+      this.yaw -= (t.clientX - lx) * 0.006;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + (t.clientY - ly) * 0.0045 * (this.firstPerson ? -1 : 1), this.firstPerson ? -1.3 : -0.25, 1.45);
+      lx = t.clientX; ly = t.clientY;
+    }, { passive: false });
+    const endLook = (e) => {
+      if (e.touches.length < 2) pinchD = 0;
+      if (lookId !== null && !findTouch(e.touches, lookId)) lookId = null;
+    };
+    dom.addEventListener('touchend', endLook);
+    dom.addEventListener('touchcancel', endLook);
   }
 
   toggleView() {
@@ -115,8 +140,10 @@ export class Player {
     if (k.has('KeyS') || k.has('ArrowDown')) fz -= 1;
     if (k.has('KeyA') || k.has('ArrowLeft')) fx -= 1;
     if (k.has('KeyD') || k.has('ArrowRight')) fx += 1;
-    const moving = fx || fz;
-    const run = k.has('ShiftLeft') || k.has('ShiftRight');
+    fx += this.joyX; fz += this.joyY;
+    const joyMag = Math.hypot(this.joyX, this.joyY);
+    const moving = Math.hypot(fx, fz) > 0.08;
+    const run = k.has('ShiftLeft') || k.has('ShiftRight') || this.jogToggle || joyMag > 0.85;
     // uphill is slower, downhill a touch faster
     const target = moving ? (run ? 4.2 : 1.6) : 0;
     this.speed += (target - this.speed) * Math.min(1, dt * 6);

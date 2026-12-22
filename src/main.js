@@ -17,21 +17,25 @@ async function main() {
   ]);
   const hf = new HeightField(data.height, data.bounds, new Int16Array(hbuf));
 
+  const isMobile = matchMedia('(pointer: coarse)').matches || innerWidth < 768;
   const canvas = $('c');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setSize(innerWidth, innerHeight);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isMobile, logarithmicDepthBuffer: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 1.5 : 2));
+  renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 25000);
+  const aspect = innerWidth / innerHeight;
+  const camera = new THREE.PerspectiveCamera(aspect < 0.8 ? 75 : 60, aspect, 0.1, 25000);
   addEventListener('resize', () => {
-    camera.aspect = innerWidth / innerHeight;
+    const a = innerWidth / innerHeight;
+    camera.fov = a < 0.8 ? 75 : 60;
+    camera.aspect = a;
     camera.updateProjectionMatrix();
-    renderer.setSize(innerWidth, innerHeight);
+    renderer.setSize(innerWidth, innerHeight, false);
   });
 
   // piers are baked into the height field, so walkable = above water or on a pier
@@ -49,7 +53,7 @@ async function main() {
 
   setLoad('Painting streets and sidewalks…', 0.15);
   await tick();
-  const terrain = buildTerrain(data, hf, renderer, (f) => setLoad('Painting streets and sidewalks…', 0.15 + f * 0.45));
+  const terrain = buildTerrain(data, hf, renderer, (f) => setLoad('Painting streets and sidewalks…', 0.15 + f * 0.45), isMobile ? 1024 : 2048);
   scene.add(terrain.group);
 
   setLoad('Raising buildings…', 0.62);
@@ -68,7 +72,7 @@ async function main() {
 
   setLoad('Checking the weather…', 0.9);
   await tick();
-  const env = new Environment(scene, renderer);
+  const env = new Environment(scene, renderer, isMobile);
   const player = new Player(scene, camera, canvas, world);
   // start at the top of Pike Street, looking down at the market
   const [mx, mz] = placeXZ(data, PLACES.find((p) => p.id === 'market'));
@@ -103,18 +107,62 @@ async function main() {
   const visited = new Set();
   const speeds = [1, 10, 60, 0];
   let speedIdx = 0;
+  const toggleBigMap = () => {
+    const bm = $('bigmap');
+    bm.classList.toggle('hidden');
+    if (!bm.classList.contains('hidden')) mini.drawBig(player.pos.x, player.pos.z);
+  };
   addEventListener('keydown', (e) => {
-    if (e.code === 'KeyR') { env.setRain(!env.raining); toast(env.raining ? 'Classic Seattle drizzle 🌧️' : 'The clouds part ☀️'); }
+    if (e.code === 'KeyR') { env.setRain(!env.raining); $('btn-rain').classList.toggle('active', env.raining); toast(env.raining ? 'Classic Seattle drizzle 🌧️' : 'The clouds part ☀️'); }
     if (e.code === 'KeyT') { speedIdx = (speedIdx + 1) % speeds.length; env.timeScale = speeds[speedIdx]; toast(env.timeScale ? `Time ×${env.timeScale}` : 'Time paused'); }
     if (e.code === 'BracketRight') env.hour = (env.hour + 1) % 24;
     if (e.code === 'BracketLeft') env.hour = (env.hour + 23) % 24;
     if (e.code === 'KeyH') $('help').classList.toggle('hidden');
-    if (e.code === 'KeyM') {
-      const bm = $('bigmap');
-      bm.classList.toggle('hidden');
-      if (!bm.classList.contains('hidden')) mini.drawBig(player.pos.x, player.pos.z);
-    }
+    if (e.code === 'KeyM') toggleBigMap();
   });
+  $('minimap').addEventListener('click', toggleBigMap);
+  $('btn-map').addEventListener('click', toggleBigMap);
+  $('btn-view').addEventListener('click', () => {
+    player.toggleView();
+    $('btn-view').classList.toggle('active', player.firstPerson);
+    toast(player.firstPerson ? 'First-person view' : 'Third-person view');
+  });
+  $('btn-rain').addEventListener('click', () => {
+    env.setRain(!env.raining);
+    $('btn-rain').classList.toggle('active', env.raining);
+    toast(env.raining ? 'Classic Seattle drizzle 🌧️' : 'The clouds part ☀️');
+  });
+  $('btn-hour').addEventListener('click', () => { env.hour = (env.hour + 2) % 24; });
+  $('btn-jog').addEventListener('click', () => {
+    player.jogToggle = !player.jogToggle;
+    $('btn-jog').classList.toggle('active', player.jogToggle);
+  });
+
+  // Virtual thumbstick
+  const joy = $('joy'), knob = $('joy-knob');
+  let joyId = null;
+  const updateJoy = (t) => {
+    const r = joy.getBoundingClientRect();
+    const maxR = r.width * 0.42;
+    let dx = t.clientX - (r.left + r.width / 2);
+    let dy = t.clientY - (r.top + r.height / 2);
+    const d = Math.hypot(dx, dy);
+    if (d > maxR) { dx = (dx / d) * maxR; dy = (dy / d) * maxR; }
+    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+    player.joyX = dx / maxR;
+    player.joyY = -dy / maxR;
+  };
+  const resetJoy = () => { joyId = null; knob.style.transform = ''; player.joyX = 0; player.joyY = 0; };
+  joy.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    if (joyId === null) { const t = e.changedTouches[0]; joyId = t.identifier; updateJoy(t); }
+  }, { passive: false });
+  joy.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    for (const t of e.touches) if (t.identifier === joyId) { updateJoy(t); break; }
+  }, { passive: false });
+  joy.addEventListener('touchend', (e) => { for (const t of e.changedTouches) if (t.identifier === joyId) resetJoy(); });
+  joy.addEventListener('touchcancel', resetJoy);
   $('bigmap-c').addEventListener('click', (e) => {
     const [x, z] = mini.bigToWorld(e);
     if (world.walkable(x, z)) { player.teleport(x, z); $('bigmap').classList.add('hidden'); }

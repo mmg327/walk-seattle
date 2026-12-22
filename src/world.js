@@ -207,10 +207,10 @@ export function paintGround(ctx, data, hf, view, opts = {}) {
 }
 
 // ------------------------------------------------------------ terrain
-export function buildTerrain(data, hf, renderer, onProgress) {
+export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048) {
   const group = new THREE.Group();
   const N = 4;
-  const TEX = Math.min(2048, renderer.capabilities.maxTextureSize);
+  const TEX = Math.min(maxTex, renderer.capabilities.maxTextureSize);
   const aniso = renderer.capabilities.getMaxAnisotropy();
   const chunks = [];
   for (let cj = 0; cj < N; cj++)
