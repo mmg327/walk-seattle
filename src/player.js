@@ -1,0 +1,181 @@
+import * as THREE from 'three';
+
+function makeCharacter() {
+  const g = new THREE.Group();
+  const coat = new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.55 }); // classic yellow raincoat
+  const pants = new THREE.MeshStandardMaterial({ color: 0x2d3a4f, roughness: 0.9 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xd9a77e, roughness: 0.8 });
+  const shoe = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.8 });
+  const pack = new THREE.MeshStandardMaterial({ color: 0x2f6b5a, roughness: 0.8 });
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.42, 4, 10), coat);
+  torso.position.y = 1.2;
+  torso.scale.z = 0.7;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), skin);
+  head.position.y = 1.62;
+  const hood = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), coat);
+  hood.position.y = 1.64;
+  hood.rotation.x = -0.25;
+  const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.38, 0.14), pack);
+  backpack.position.set(0, 1.24, -0.17);
+
+  const limb = (len, rad, mat) => {
+    const pivot = new THREE.Group();
+    const m = new THREE.Mesh(new THREE.CapsuleGeometry(rad, len, 3, 8), mat);
+    m.position.y = -len / 2 - rad;
+    pivot.add(m);
+    return pivot;
+  };
+  const legL = limb(0.62, 0.075, pants), legR = limb(0.62, 0.075, pants);
+  legL.position.set(-0.1, 0.92, 0); legR.position.set(0.1, 0.92, 0);
+  for (const leg of [legL, legR]) {
+    const s = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.07, 0.22), shoe);
+    s.position.set(0, -0.86, 0.04);
+    leg.add(s);
+  }
+  const armL = limb(0.5, 0.06, coat), armR = limb(0.5, 0.06, coat);
+  armL.position.set(-0.23, 1.44, 0); armR.position.set(0.23, 1.44, 0);
+  for (const arm of [armL, armR]) {
+    const h = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), skin);
+    h.position.y = -0.66;
+    arm.add(h);
+  }
+  g.add(torso, head, hood, backpack, legL, legR, armL, armR);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+  return { g, legL, legR, armL, armR, torso, head };
+}
+
+export class Player {
+  constructor(scene, camera, dom, world) {
+    this.scene = scene; this.camera = camera; this.dom = dom; this.world = world;
+    this.char = makeCharacter();
+    scene.add(this.char.g);
+    this.pos = new THREE.Vector3();
+    this.heading = 0; // radians, 0 = facing north (-z)
+    this.yaw = 0; this.pitch = 0.32; this.dist = 6;
+    this.firstPerson = false;
+    this.phase = 0; this.speed = 0;
+    this.keys = new Set();
+    this.dragging = false;
+
+    addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      this.keys.add(e.code);
+      if (e.code === 'KeyV') this.toggleView();
+    });
+    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    addEventListener('blur', () => this.keys.clear());
+    dom.addEventListener('mousedown', (e) => {
+      if (this.firstPerson) { dom.requestPointerLock?.(); return; }
+      this.dragging = true; this.lastX = e.clientX; this.lastY = e.clientY;
+    });
+    addEventListener('mouseup', () => (this.dragging = false));
+    addEventListener('mousemove', (e) => {
+      let dx = 0, dy = 0;
+      if (document.pointerLockElement === dom) { dx = e.movementX; dy = e.movementY; }
+      else if (this.dragging) { dx = e.clientX - this.lastX; dy = e.clientY - this.lastY; this.lastX = e.clientX; this.lastY = e.clientY; }
+      else return;
+      this.yaw -= dx * 0.004;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.004 * (this.firstPerson ? -1 : 1), this.firstPerson ? -1.3 : -0.25, 1.45);
+    });
+    dom.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (this.firstPerson) return;
+      this.dist = THREE.MathUtils.clamp(this.dist * Math.exp(e.deltaY * 0.001), 2.2, 120);
+    }, { passive: false });
+    // basic touch: drag to look, two-finger hold to walk forward
+    let t0 = null;
+    dom.addEventListener('touchstart', (e) => { t0 = [e.touches[0].clientX, e.touches[0].clientY]; if (e.touches.length > 1) this.keys.add('KeyW'); });
+    dom.addEventListener('touchmove', (e) => {
+      if (!t0) return;
+      const x = e.touches[0].clientX, y = e.touches[0].clientY;
+      this.yaw -= (x - t0[0]) * 0.006;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + (y - t0[1]) * 0.004, -0.25, 1.45);
+      t0 = [x, y];
+    });
+    dom.addEventListener('touchend', (e) => { if (e.touches.length < 2) this.keys.delete('KeyW'); if (!e.touches.length) t0 = null; });
+  }
+
+  toggleView() {
+    this.firstPerson = !this.firstPerson;
+    this.char.g.visible = !this.firstPerson;
+    if (this.firstPerson) { this.yaw = this.heading; this.pitch = 0; }
+    else { this.pitch = 0.32; if (document.pointerLockElement) document.exitPointerLock(); }
+  }
+
+  teleport(x, z, heading) {
+    this.pos.set(x, this.world.ground(x, z), z);
+    if (heading !== undefined) { this.heading = heading; this.yaw = heading; }
+  }
+
+  update(dt) {
+    const k = this.keys;
+    let fx = 0, fz = 0;
+    if (k.has('KeyW') || k.has('ArrowUp')) fz += 1;
+    if (k.has('KeyS') || k.has('ArrowDown')) fz -= 1;
+    if (k.has('KeyA') || k.has('ArrowLeft')) fx -= 1;
+    if (k.has('KeyD') || k.has('ArrowRight')) fx += 1;
+    const moving = fx || fz;
+    const run = k.has('ShiftLeft') || k.has('ShiftRight');
+    // uphill is slower, downhill a touch faster
+    const target = moving ? (run ? 4.2 : 1.6) : 0;
+    this.speed += (target - this.speed) * Math.min(1, dt * 6);
+
+    if (moving) {
+      const len = Math.hypot(fx, fz);
+      // camera-relative: forward = direction camera looks (yaw)
+      const fwdX = -Math.sin(this.yaw), fwdZ = -Math.cos(this.yaw);
+      const rightX = Math.cos(this.yaw), rightZ = -Math.sin(this.yaw);
+      const dx = (fwdX * fz + rightX * fx) / len, dz = (fwdZ * fz + rightZ * fx) / len;
+      const want = Math.atan2(-dx, -dz);
+      let diff = want - this.heading;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      this.heading += diff * Math.min(1, dt * (this.firstPerson ? 30 : 10));
+
+      const step = this.speed * dt;
+      const g0 = this.world.ground(this.pos.x, this.pos.z);
+      let nx = this.pos.x + dx * step, nz = this.pos.z + dz * step;
+      const slope = (this.world.ground(nx, nz) - g0) / Math.max(step, 1e-4);
+      const slopeFactor = THREE.MathUtils.clamp(1 - slope * 0.9, 0.55, 1.15);
+      nx = this.pos.x + dx * step * slopeFactor; nz = this.pos.z + dz * step * slopeFactor;
+      [nx, nz] = this.world.collide(nx, nz, 0.35);
+      if (this.world.walkable(nx, nz)) { this.pos.x = nx; this.pos.z = nz; }
+    }
+    const gy = this.world.ground(this.pos.x, this.pos.z);
+    this.pos.y += (gy - this.pos.y) * Math.min(1, dt * 15);
+
+    // animate
+    const c = this.char;
+    c.g.position.copy(this.pos);
+    c.g.rotation.y = this.heading + Math.PI;
+    this.phase += dt * this.speed * (run ? 2.6 : 3.6);
+    const amp = Math.min(1, this.speed / 1.6) * (run ? 0.95 : 0.55);
+    const s = Math.sin(this.phase);
+    c.legL.rotation.x = s * amp; c.legR.rotation.x = -s * amp;
+    c.armL.rotation.x = -s * amp * 0.8; c.armR.rotation.x = s * amp * 0.8;
+    c.armL.rotation.z = -0.08; c.armR.rotation.z = 0.08;
+    const bob = Math.abs(Math.cos(this.phase)) * 0.04 * amp;
+    c.g.position.y += bob;
+    c.torso.rotation.x = run ? 0.15 : 0.03;
+
+    // camera
+    const cam = this.camera;
+    if (this.firstPerson) {
+      this.heading = this.yaw;
+      cam.position.set(this.pos.x, this.pos.y + 1.62 + bob, this.pos.z);
+      cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    } else {
+      const target = new THREE.Vector3(this.pos.x, this.pos.y + 1.5, this.pos.z);
+      const off = new THREE.Vector3(
+        Math.sin(this.yaw) * Math.cos(this.pitch),
+        Math.sin(this.pitch),
+        Math.cos(this.yaw) * Math.cos(this.pitch),
+      ).multiplyScalar(this.dist);
+      const p = target.clone().add(off);
+      const gmin = this.world.ground(p.x, p.z) + 0.6;
+      if (p.y < gmin) p.y = gmin;
+      cam.position.lerp(p, Math.min(1, dt * 12));
+      cam.lookAt(target);
+    }
+  }
+}
