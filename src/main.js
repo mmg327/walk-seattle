@@ -81,7 +81,8 @@ async function main() {
 
   setLoad('Planting trees & street props…', 0.8);
   await tick();
-  scene.add(buildTrees(data, hf));
+  const treesGroup = buildTrees(data, hf);
+  scene.add(treesGroup);
   const mono = buildMonorail(data, hf);
   scene.add(mono.group);
   const lights = buildStreetlights(data, hf);
@@ -226,6 +227,8 @@ async function main() {
     const dt = Math.min(clock.getDelta(), 0.1);
     player.update(dt);
     env.update(dt, player.pos, terrain.groundMats, terrain.water, bld.facadeMats);
+    if (treesGroup.userData?.uTime) treesGroup.userData.uTime.value = performance.now() * 0.001;
+    for (const fm of bld.facadeMats) if (fm.userData?.uInteriorBoost) fm.userData.uInteriorBoost.value = 0.7 + env.night * 1.4;
     lights.lensMat.emissiveIntensity = env.night * 3.8;
     if (monoTrain && monoCurve) {
       const t = 0.5 - 0.5 * Math.cos(performance.now() * 0.00012);
