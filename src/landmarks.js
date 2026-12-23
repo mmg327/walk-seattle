@@ -295,6 +295,62 @@ export function buildLandmarks(data, world) {
     group.add(gw);
   }
 
+  { // Seattle Central Library – tilted glass diagrid
+    const [x, z] = xz('library');
+    const lib = new THREE.Group();
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x8fb8cc, roughness: 0.08, metalness: 0.25, reflectivity: 0.9, envMapIntensity: 1.5 });
+    const gridMat = new THREE.MeshStandardMaterial({ color: 0x3b4954, roughness: 0.4, metalness: 0.7, wireframe: true });
+    for (const [w, h, d, y, rx, rz] of [
+      [42, 16, 34, 8, 0, 0.06],
+      [36, 18, 30, 24, 0.08, -0.09],
+      [32, 16, 26, 39, -0.06, 0.07],
+    ]) {
+      const box = new THREE.BoxGeometry(w, h, d, 4, 2, 4);
+      const m = new THREE.Mesh(box, glassMat);
+      m.position.y = y; m.rotation.set(rx, 0.3, rz); m.castShadow = true; m.receiveShadow = true;
+      const wf = new THREE.Mesh(box, gridMat);
+      wf.position.copy(m.position); wf.rotation.copy(m.rotation); wf.scale.setScalar(1.003);
+      lib.add(m, wf);
+    }
+    lib.position.set(x, world.ground(x, z), z);
+    group.add(lib);
+  }
+  { // MoPOP – Frank Gehry iridescent curved metallic shells
+    const [x, z] = xz('mopop');
+    const mopop = new THREE.Group();
+    const lobes = [
+      [0, 10, 0, 18, 12, 22, 0x7b3fa0],
+      [-14, 12, 8, 14, 14, 16, 0xd4a448],
+      [14, 9, -6, 15, 10, 18, 0x3b6fa0],
+      [4, 13, 14, 12, 11, 13, 0xb8384a],
+    ];
+    for (const [lx, ly, lz, sx, sy, sz, col] of lobes) {
+      const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.18, metalness: 0.85, envMapIntensity: 1.5 });
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), mat);
+      m.position.set(lx, ly, lz); m.scale.set(sx, sy, sz);
+      m.castShadow = true; m.receiveShadow = true;
+      mopop.add(m);
+    }
+    mopop.position.set(x, world.ground(x, z), z);
+    group.add(mopop);
+  }
+  { // Columbia Center – 3-tier dark reflective glass tower
+    const [x, z] = xz('columbia');
+    const cc = new THREE.Group();
+    const glass = new THREE.MeshStandardMaterial({ color: 0x202830, roughness: 0.08, metalness: 0.65, envMapIntensity: 1.6 });
+    for (const [rTop, rBot, h, y] of [
+      [26, 28, 120, 60],
+      [21, 24, 90, 165],
+      [16, 19, 75, 247],
+    ]) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, 8), glass);
+      m.position.y = y; m.rotation.y = 0.4; m.castShadow = true; m.receiveShadow = true;
+      cc.add(m);
+    }
+    cc.position.set(x, world.ground(x, z), z);
+    group.add(cc);
+  }
+
   // labels
   const labels = [];
   for (const p of PLACES) {
@@ -308,7 +364,12 @@ export function buildLandmarks(data, world) {
 
   return {
     group,
-    skip: [{ ...(([x, z]) => ({ x, z }))(xz('needle')), r: 30 }],
+    skip: [
+      { ...(([x, z]) => ({ x, z }))(xz('needle')), r: 30 },
+      { ...(([x, z]) => ({ x, z }))(xz('library')), r: 38 },
+      { ...(([x, z]) => ({ x, z }))(xz('mopop')), r: 42 },
+      { ...(([x, z]) => ({ x, z }))(xz('columbia')), r: 42 },
+    ],
     update(dt, env, cam) {
       const night = env.night;
       if (anim.needle) {

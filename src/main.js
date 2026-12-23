@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { HeightField, buildTerrain, buildBuildings, buildTrees, buildMonorail, Collider, pointInPoly } from './world.js';
+import { HeightField, buildTerrain, buildBuildings, buildTrees, buildMonorail, buildStreetlights, Collider, pointInPoly } from './world.js';
 import { Player } from './player.js';
 import { Environment } from './env.js';
 import { buildLandmarks, PLACES, placeXZ } from './landmarks.js';
@@ -81,7 +81,24 @@ async function main() {
   scene.add(buildTrees(data, hf));
   const mono = buildMonorail(data, hf);
   scene.add(mono.group);
+  const lights = buildStreetlights(data, hf);
+  scene.add(lights.group);
   scene.add(landmarks.group);
+
+  // Moving Seattle Center Monorail train along the longest track path
+  const monoPath = mono.paths.slice().sort((a, b) => b.length - a.length)[0];
+  let monoTrain = null, monoCurve = null;
+  if (monoPath && monoPath.length > 2) {
+    monoCurve = new THREE.CatmullRomCurve3(monoPath);
+    monoTrain = new THREE.Group();
+    const carMat = new THREE.MeshStandardMaterial({ color: 0xd8dce0, roughness: 0.25, metalness: 0.6 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xc82828, roughness: 0.4 });
+    const car = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.8, 18), carMat);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.66, 0.55, 18.05), stripeMat);
+    stripe.position.y = 0.2;
+    monoTrain.add(car, stripe);
+    scene.add(monoTrain);
+  }
 
   setLoad('Checking the weather…', 0.9);
   await tick();
@@ -205,6 +222,14 @@ async function main() {
     const dt = Math.min(clock.getDelta(), 0.1);
     player.update(dt);
     env.update(dt, player.pos, terrain.groundMats, terrain.water, bld.wallMat);
+    lights.bulbMat.emissiveIntensity = env.night * 3.5;
+    if (monoTrain && monoCurve) {
+      const t = 0.5 - 0.5 * Math.cos(performance.now() * 0.00012);
+      const p = monoCurve.getPointAt(t);
+      const look = monoCurve.getPointAt(Math.min(1, t + 0.005));
+      monoTrain.position.set(p.x, p.y + 1.6, p.z);
+      monoTrain.lookAt(look.x, look.y + 1.6, look.z);
+    }
     landmarks.update(dt, env, camera);
 
     hudT -= dt;

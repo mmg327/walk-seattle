@@ -583,26 +583,36 @@ export function buildTrees(data, hf) {
       if (pointInPoly(x, z, a.p)) pts.push([x, z]);
     }
   }
-  const trunkGeo = new THREE.CylinderGeometry(0.15, 0.22, 1, 6);
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 1, 7);
   trunkGeo.translate(0, 0.5, 0);
-  const leafGeo = new THREE.IcosahedronGeometry(1, 1);
-  const trunk = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4230, roughness: 1 }), pts.length);
-  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), pts.length);
+  // 3-lobe organic canopy instead of a single low-poly blob
+  const leafGeo = new THREE.DodecahedronGeometry(0.75, 1);
+  const trunk = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x4d3828, roughness: 0.95 }), pts.length);
+  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), pts.length * 3);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
   const c = new THREE.Color();
-  const greens = [0x3f6b2f, 0x4d7a35, 0x2f5a2a, 0x5b8a3a, 0x3a5f35, 0x6a8f3f];
+  const greens = [0x3b662c, 0x4a7834, 0x2d5428, 0x568438, 0x385b32, 0x62883c];
   pts.forEach(([x, z], i) => {
     const r = hash(i * 31 + 7);
     const y = hf.at(x, z);
-    const th = 2.5 + r * 3;
+    const th = 2.6 + r * 3.2;
     m.compose(v.set(x, y, z), q.identity(), s.set(1, th, 1));
     trunk.setMatrixAt(i, m);
-    const rad = 1.8 + r * 2.2;
-    const evergreen = r > 0.82;
-    q.setFromAxisAngle(v.set(0, 1, 0), r * 6.28);
-    m.compose(v.set(x, y + th + rad * 0.6, z), q, evergreen ? s.set(rad * 0.7, rad * 1.8, rad * 0.7) : s.set(rad, rad * 0.85, rad));
-    leaves.setMatrixAt(i, m);
-    leaves.setColorAt(i, c.set(evergreen ? 0x2a4a2a : greens[Math.floor(r * 97) % greens.length]));
+    const rad = 1.6 + r * 2.0;
+    const evergreen = r > 0.78;
+    const baseCol = new THREE.Color(evergreen ? 0x254426 : greens[Math.floor(r * 97) % greens.length]);
+    for (let k = 0; k < 3; k++) {
+      const idx = i * 3 + k;
+      const a = r * 6.28 + k * 2.09;
+      const ox = evergreen ? 0 : Math.cos(a) * rad * 0.42;
+      const oz = evergreen ? 0 : Math.sin(a) * rad * 0.42;
+      const oy = evergreen ? th + k * rad * 0.95 : th + rad * (0.55 + (k === 0 ? 0.35 : 0));
+      const kr = evergreen ? rad * (1.0 - k * 0.25) : rad * (k === 0 ? 1.05 : 0.82);
+      q.setFromAxisAngle(v.set(0, 1, 0), a);
+      m.compose(v.set(x + ox, y + oy, z + oz), q, evergreen ? s.set(kr * 0.85, kr * 1.4, kr * 0.85) : s.set(kr, kr * 0.8, kr));
+      leaves.setMatrixAt(idx, m);
+      leaves.setColorAt(idx, c.copy(baseCol).offsetHSL(0, 0, (k - 1) * 0.03));
+    }
   });
   trunk.castShadow = leaves.castShadow = true;
   leaves.receiveShadow = true;
@@ -649,6 +659,49 @@ export function buildMonorail(data, hf) {
     }
   }
   return { group, paths };
+}
+
+// ------------------------------------------------------------ streetlights
+export function buildStreetlights(data, hf) {
+  const spots = [];
+  const litTypes = new Set(['primary', 'secondary', 'tertiary', 'pedestrian']);
+  for (const r of data.roads) {
+    if (!litTypes.has(r.t) || r.b) continue;
+    let acc = 20;
+    for (let i = 0; i < r.p.length - 1; i++) {
+      const [ax, az] = r.p[i], [bx, bz] = r.p[i + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 1) continue;
+      const nx = -(bz - az) / len, nz = (bx - ax) / len;
+      while (acc < len) {
+        const t = acc / len;
+        const off = r.w * 0.5 + 1.1;
+        const x = ax + (bx - ax) * t + nx * off;
+        const z = az + (bz - az) * t + nz * off;
+        if (hf.at(x, z) > 0.8) spots.push([x, z]);
+        acc += 55;
+      }
+      acc -= len;
+    }
+  }
+  const poleGeo = new THREE.CylinderGeometry(0.07, 0.11, 6.2, 6);
+  poleGeo.translate(0, 3.1, 0);
+  const bulbGeo = new THREE.SphereGeometry(0.24, 8, 6);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2a3036, roughness: 0.4, metalness: 0.7 });
+  const bulbMat = new THREE.MeshStandardMaterial({ color: 0xfff3d6, emissive: 0xffb85c, emissiveIntensity: 0 });
+  const poles = new THREE.InstancedMesh(poleGeo, poleMat, spots.length);
+  const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3();
+  spots.forEach(([x, z], i) => {
+    const y = hf.at(x, z);
+    m.compose(v.set(x, y, z), q, s);
+    poles.setMatrixAt(i, m);
+    m.compose(v.set(x, y + 6.2, z), q, s);
+    bulbs.setMatrixAt(i, m);
+  });
+  const group = new THREE.Group();
+  group.add(poles, bulbs);
+  return { group, bulbMat };
 }
 
 // ------------------------------------------------------------ collision grid
