@@ -41,6 +41,128 @@ function fillHeightRect(height, x0, y0, w, h, val) {
   }
 }
 
+/**
+ * Inject a tangent-space ray-box parallax interior-mapping shader into a facade material
+ * so glass windows reveal 3D rooms (floor, ceiling, back wall, blinds, lights) that shift
+ * dynamically with viewing angle.
+ */
+function applyInteriorMappingShader(mat, { cols = 4.0, rows = 4.0, depth = 1.6 } = {}) {
+  const uInteriorBoost = { value: 1.0 };
+  mat.userData.uInteriorBoost = uInteriorBoost;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uInteriorBoost = uInteriorBoost;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vFacadeWorldPos;
+        varying vec2 vFacadeUv;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vFacadeWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vFacadeUv = uv;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uInteriorBoost;
+        varying vec3 vFacadeWorldPos;
+        varying vec2 vFacadeUv;
+
+        float imHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        vec3 traceInteriorRoom(vec2 cellUv, vec2 roomId, vec3 rdTan, float roomDepth) {
+          // Ray-box intersection inside [-1, 1] x [-1, 1] x [0, roomDepth]
+          vec2 p2 = cellUv * 2.0 - 1.0;
+          vec3 ro = vec3(p2, 0.0);
+          vec3 rd = normalize(vec3(rdTan.x, rdTan.y, -max(0.18, abs(rdTan.z))));
+
+          vec3 invRd = 1.0 / (rd + sign(rd) * 1e-4);
+          vec3 tWall = vec3(
+            (sign(rd.x) - ro.x) * invRd.x,
+            (sign(rd.y) - ro.y) * invRd.y,
+            (-roomDepth - ro.z) * invRd.z
+          );
+          float tMin = min(min(tWall.x, tWall.y), tWall.z);
+          vec3 hit = ro + rd * tMin;
+
+          float litSeed = imHash(roomId);
+          float isLit = step(0.42, litSeed);
+          float warm = step(0.45, imHash(roomId + 13.7));
+          vec3 lightCol = mix(vec3(0.82, 0.92, 1.0), vec3(1.0, 0.80, 0.52), warm);
+
+          vec3 col = vec3(0.06, 0.08, 0.11);
+          // Back wall
+          if (tWall.z <= tWall.x && tWall.z <= tWall.y) {
+            float wallGrad = 0.55 + 0.45 * (hit.y * 0.5 + 0.5);
+            float desk = step(hit.y, -0.35) * 0.45;
+            col = mix(vec3(0.14, 0.15, 0.17), vec3(0.28, 0.27, 0.25) * wallGrad, 1.0 - desk);
+            // Window blinds/art stripe on back wall
+            col += lightCol * isLit * 0.45 * wallGrad;
+          } else if (tWall.y <= tWall.x) {
+            if (rd.y > 0.0) {
+              // Ceiling with recessed luminaire troffer
+              float troffer = step(abs(hit.x), 0.48) * step(abs(hit.z + roomDepth * 0.5), roomDepth * 0.28);
+              col = vec3(0.22) + lightCol * troffer * isLit * 1.45;
+            } else {
+              // Floor
+              col = vec3(0.11, 0.09, 0.08) + lightCol * isLit * 0.18;
+            }
+          } else {
+            // Side walls
+            float sideAO = 0.6 + 0.4 * (1.0 - abs(hit.z) / roomDepth);
+            col = vec3(0.16, 0.17, 0.19) * sideAO + lightCol * isLit * 0.28 * sideAO;
+          }
+
+          float depthAO = clamp(1.0 - (-hit.z / roomDepth) * 0.35, 0.45, 1.0);
+          return col * depthAO * (0.25 + 0.75 * isLit);
+        }`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          // Derive tangent frame from screen-space derivatives (works on all meshes)
+          vec3 dPosDx = dFdx(vFacadeWorldPos);
+          vec3 dPosDy = dFdy(vFacadeWorldPos);
+          vec2 dUvDx = dFdx(vFacadeUv);
+          vec2 dUvDy = dFdy(vFacadeUv);
+          vec3 N = normalize(vNormal);
+          vec3 V = normalize(vViewPosition);
+          vec3 worldViewDir = normalize(cameraPosition - vFacadeWorldPos);
+
+          float det = dUvDx.x * dUvDy.y - dUvDx.y * dUvDy.x;
+          vec3 T = normalize((dPosDx * dUvDy.y - dPosDy * dUvDx.y) * sign(det + 1e-6));
+          vec3 B = normalize((dPosDy * dUvDx.x - dPosDx * dUvDy.x) * sign(det + 1e-6));
+          vec3 rdTan = vec3(dot(worldViewDir, T), dot(worldViewDir, B), dot(worldViewDir, N));
+
+          vec2 grid = vec2(${cols.toFixed(1)}, ${rows.toFixed(1)});
+          vec2 tiled = vFacadeUv * grid;
+          vec2 roomId = floor(tiled);
+          vec2 cellUv = fract(tiled);
+
+          // Apply parallax interior only on smooth glass panes (low roughness & non-metallic frame)
+          float glassMask = smoothstep(0.28, 0.12, roughnessFactor) * smoothstep(0.55, 0.35, metalnessFactor);
+          vec3 interiorCol = traceInteriorRoom(cellUv, roomId, rdTan, ${depth.toFixed(2)});
+          float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
+          float trans = (1.0 - fresnel * 0.72) * glassMask * uInteriorBoost;
+
+          diffuseColor.rgb = mix(diffuseColor.rgb, interiorCol, trans * 0.65);
+          totalEmissiveRadiance = mix(totalEmissiveRadiance, interiorCol * 1.15, trans * 0.8);
+        }`
+      );
+  };
+  return mat;
+}
+
 function finalizeMaterial(buf, opts = {}) {
   const { normalScale = 1.2, emissiveIntensity = 0.85, roughness = 1.0, metalness = 1.0 } = opts;
   return new THREE.MeshStandardMaterial({
@@ -196,7 +318,8 @@ function buildGlassTower() {
     }
   }
 
-  return finalizeMaterial(buf, { normalScale: 1.15, emissiveIntensity: 0.9 });
+  const mat = finalizeMaterial(buf, { normalScale: 1.15, emissiveIntensity: 0.9 });
+  return applyInteriorMappingShader(mat, { cols: 4.0, rows: 4.0, depth: 1.65 });
 }
 
 /**
@@ -291,7 +414,7 @@ function buildHistoricBrick() {
     }
   }
 
-  return finalizeMaterial(buf, { normalScale: 1.45, emissiveIntensity: 0.85 });
+  return finalizeMaterial(buf, { normalScale: 1.6, emissiveIntensity: 0.85 });
 }
 
 /**
@@ -460,7 +583,7 @@ function buildLimestoneCivic() {
     }
   }
 
-  return finalizeMaterial(buf, { normalScale: 1.35, emissiveIntensity: 0.85 });
+  return finalizeMaterial(buf, { normalScale: 1.6, emissiveIntensity: 0.85 });
 }
 
 /**
@@ -553,7 +676,8 @@ function buildRetailStorefront() {
   buf.metal.ctx.fillRect(0, kickY, SIZE, kickH);
   fillHeightRect(buf.height, 0, kickY, SIZE, kickH, 0.72);
 
-  return finalizeMaterial(buf, { normalScale: 1.25, emissiveIntensity: 0.95 });
+  const mat = finalizeMaterial(buf, { normalScale: 1.25, emissiveIntensity: 0.95 });
+  return applyInteriorMappingShader(mat, { cols: 3.0, rows: 1.4, depth: 2.0 });
 }
 
 /**

@@ -249,9 +249,11 @@ export function buildTrafficSignals(signals = [], groundAt = () => 0) {
 }
 
 /**
- * Build multi-part sleek sedan car geometries (oriented along +Z, resting at y=0).
+ * Build sculpted multi-part vehicle geometries using ExtrudeGeometry side-profile silhouettes
+ * (wheel-arch cutouts, sloped hood, raked windshield, curved roofline, side mirrors, grille,
+ * multi-spoke alloy wheels, and emissive headlight/taillight lenses).
  */
-function createCarGeometries() {
+function buildSculptedVehicle(isSuv = false) {
   const bodyParts = [];
   const glassParts = [];
   const tireParts = [];
@@ -259,71 +261,135 @@ function createCarGeometries() {
   const headLightParts = [];
   const tailLightParts = [];
 
-  // Lower sculpted chassis (4.4m long, 1.82m wide)
-  const lower = new THREE.BoxGeometry(1.78, 0.52, 4.32);
-  lower.translate(0, 0.48, 0);
-  bodyParts.push(lower);
+  const halfL = isSuv ? 2.28 : 2.18;
+  const halfW = isSuv ? 0.88 : 0.82;
+  const wheelR = isSuv ? 0.38 : 0.33;
+  const wheelZ = isSuv ? 1.44 : 1.36;
+  const archR = wheelR + 0.08;
 
-  // Sloped hood
-  const hood = new THREE.BoxGeometry(1.72, 0.14, 1.25);
-  hood.rotateX(0.08);
-  hood.translate(0, 0.72, 1.42);
-  bodyParts.push(hood);
+  // Side profile in XY (X = Z along car length from rear -halfL to front +halfL, Y = height)
+  const bodyShape = new THREE.Shape();
+  bodyShape.moveTo(-halfL, 0.28);
+  // Rear wheel arch cutout
+  bodyShape.lineTo(-wheelZ - archR, 0.28);
+  bodyShape.absarc(-wheelZ, 0.30, archR, Math.PI, 0, true);
+  // Rocker panel to front wheel arch
+  bodyShape.lineTo(wheelZ - archR, 0.28);
+  bodyShape.absarc(wheelZ, 0.30, archR, Math.PI, 0, true);
+  // Front bumper & sloped hood
+  bodyShape.lineTo(halfL, 0.32);
+  bodyShape.lineTo(halfL, 0.68);
+  bodyShape.quadraticCurveTo(halfL - 0.15, isSuv ? 0.86 : 0.74, 0.88, isSuv ? 0.94 : 0.82);
+  // Raked windshield -> roofline -> fastback/SUV rear
+  if (isSuv) {
+    bodyShape.lineTo(0.24, 1.56);
+    bodyShape.quadraticCurveTo(-0.5, 1.60, -1.78, 1.54);
+    bodyShape.lineTo(-halfL + 0.08, 0.98);
+    bodyShape.lineTo(-halfL, 0.52);
+  } else {
+    bodyShape.lineTo(0.22, 1.34);
+    bodyShape.quadraticCurveTo(-0.42, 1.40, -1.25, 1.16);
+    bodyShape.lineTo(-1.98, 0.86);
+    bodyShape.lineTo(-halfL, 0.58);
+  }
+  bodyShape.closePath();
 
-  // Rear deck / trunk
-  const trunk = new THREE.BoxGeometry(1.72, 0.14, 0.85);
-  trunk.rotateX(-0.06);
-  trunk.translate(0, 0.74, -1.62);
-  bodyParts.push(trunk);
+  const bodyExtrude = new THREE.ExtrudeGeometry(bodyShape, {
+    depth: halfW * 2,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 3,
+    curveSegments: 10,
+  });
+  // Extrude is along +Z; center Z then rotate +90deg around Y so profile X -> +Z forward
+  bodyExtrude.translate(0, 0, -halfW);
+  bodyExtrude.rotateY(-Math.PI * 0.5);
+  bodyParts.push(bodyExtrude);
 
-  // Front & rear bumpers
-  const fBumper = new THREE.BoxGeometry(1.82, 0.24, 0.16);
-  fBumper.translate(0, 0.34, 2.16);
-  bodyParts.push(fBumper);
+  // Side mirrors & roof rails (SUV)
+  for (const sx of [-1, 1]) {
+    const mirror = new THREE.BoxGeometry(0.16, 0.09, 0.12);
+    mirror.translate(sx * (halfW + 0.11), isSuv ? 0.98 : 0.86, 0.62);
+    bodyParts.push(mirror);
+    if (isSuv) {
+      const rail = new THREE.BoxGeometry(0.05, 0.05, 1.85);
+      rail.translate(sx * 0.66, 1.62, -0.58);
+      bodyParts.push(rail);
+    }
+  }
 
-  const rBumper = new THREE.BoxGeometry(1.82, 0.24, 0.16);
-  rBumper.translate(0, 0.36, -2.16);
-  bodyParts.push(rBumper);
+  // Front grille
+  const grille = new THREE.BoxGeometry(1.12, isSuv ? 0.28 : 0.2, 0.06);
+  grille.translate(0, isSuv ? 0.56 : 0.48, halfL + 0.05);
+  rimParts.push(grille);
 
-  // Cabin roof & pillars
-  const roof = new THREE.BoxGeometry(1.42, 0.08, 1.65);
-  roof.translate(0, 1.32, -0.18);
-  bodyParts.push(roof);
+  // Sculpted tinted cabin glasshouse (ExtrudeGeometry inset narrower than body)
+  const glassShape = new THREE.Shape();
+  if (isSuv) {
+    glassShape.moveTo(-1.74, 0.96);
+    glassShape.lineTo(0.84, 0.96);
+    glassShape.lineTo(0.22, 1.51);
+    glassShape.quadraticCurveTo(-0.5, 1.55, -1.72, 1.49);
+  } else {
+    glassShape.moveTo(-1.42, 0.86);
+    glassShape.lineTo(0.82, 0.84);
+    glassShape.lineTo(0.20, 1.29);
+    glassShape.quadraticCurveTo(-0.42, 1.35, -1.18, 1.12);
+  }
+  glassShape.closePath();
 
-  // Tinted cabin glasshouse
-  const cabinGlass = new THREE.CylinderGeometry(0.95, 1.15, 0.54, 4);
-  cabinGlass.rotateY(Math.PI * 0.25);
-  cabinGlass.scale(1.06, 1.0, 1.48);
-  cabinGlass.translate(0, 1.02, -0.15);
-  glassParts.push(cabinGlass);
+  const glassExtrude = new THREE.ExtrudeGeometry(glassShape, {
+    depth: (halfW - 0.06) * 2,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.02,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  glassExtrude.translate(0, 0, -(halfW - 0.06));
+  glassExtrude.rotateY(-Math.PI * 0.5);
+  glassParts.push(glassExtrude);
 
-  // 4 wheels (tires + alloy rims)
+  // 4 multi-spoke alloy wheels
+  const tireW = isSuv ? 0.26 : 0.23;
   const wheelPos = [
-    [-0.86, 0.33, 1.35],
-    [0.86, 0.33, 1.35],
-    [-0.86, 0.33, -1.35],
-    [0.86, 0.33, -1.35],
+    [-(halfW + 0.02), wheelR, wheelZ],
+    [halfW + 0.02, wheelR, wheelZ],
+    [-(halfW + 0.02), wheelR, -wheelZ],
+    [halfW + 0.02, wheelR, -wheelZ],
   ];
   for (const [wx, wy, wz] of wheelPos) {
-    const tire = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 16);
+    const tire = new THREE.CylinderGeometry(wheelR, wheelR, tireW, 18);
     tire.rotateZ(Math.PI * 0.5);
     tire.translate(wx, wy, wz);
     tireParts.push(tire);
 
-    const rim = new THREE.CylinderGeometry(0.2, 0.2, 0.25, 12);
+    // Outer alloy rim ring + hub + 5 spokes
+    const rim = new THREE.CylinderGeometry(wheelR * 0.62, wheelR * 0.62, tireW + 0.015, 14);
     rim.rotateZ(Math.PI * 0.5);
     rim.translate(wx, wy, wz);
     rimParts.push(rim);
+
+    for (let sp = 0; sp < 5; sp++) {
+      const ang = (sp / 5) * Math.PI * 2;
+      const spoke = new THREE.BoxGeometry(tireW + 0.03, wheelR * 0.54, 0.035);
+      spoke.rotateX(ang);
+      spoke.translate(wx, wy, wz);
+      rimParts.push(spoke);
+    }
   }
 
-  // Headlights & taillights
-  for (const sx of [-0.66, 0.66]) {
-    const hl = new THREE.BoxGeometry(0.32, 0.12, 0.08);
-    hl.translate(sx, 0.62, 2.15);
+  // Sleek wrap-around headlight & taillight lenses
+  for (const sx of [-1, 1]) {
+    const hl = new THREE.BoxGeometry(0.34, 0.11, 0.09);
+    hl.rotateY(sx * 0.15);
+    hl.translate(sx * (halfW - 0.22), isSuv ? 0.72 : 0.62, halfL + 0.02);
     headLightParts.push(hl);
 
-    const tl = new THREE.BoxGeometry(0.34, 0.12, 0.08);
-    tl.translate(sx, 0.65, -2.15);
+    const tl = new THREE.BoxGeometry(0.36, 0.12, 0.09);
+    tl.rotateY(-sx * 0.12);
+    tl.translate(sx * (halfW - 0.22), isSuv ? 0.78 : 0.68, -halfL - 0.01);
     tailLightParts.push(tl);
   }
 
@@ -337,87 +403,12 @@ function createCarGeometries() {
   };
 }
 
-/**
- * Build multi-part SUV / crossover vehicle geometries (oriented along +Z, resting at y=0).
- */
+function createCarGeometries() {
+  return buildSculptedVehicle(false);
+}
+
 function createSuvGeometries() {
-  const bodyParts = [];
-  const glassParts = [];
-  const tireParts = [];
-  const rimParts = [];
-  const headLightParts = [];
-  const tailLightParts = [];
-
-  const lower = new THREE.BoxGeometry(1.9, 0.62, 4.6);
-  lower.translate(0, 0.56, 0);
-  bodyParts.push(lower);
-
-  const hood = new THREE.BoxGeometry(1.84, 0.16, 1.28);
-  hood.rotateX(0.06);
-  hood.translate(0, 0.86, 1.54);
-  bodyParts.push(hood);
-
-  const roof = new THREE.BoxGeometry(1.66, 0.09, 2.35);
-  roof.translate(0, 1.62, -0.45);
-  bodyParts.push(roof);
-
-  // Roof rails
-  for (const sx of [-0.72, 0.72]) {
-    const rail = new THREE.BoxGeometry(0.06, 0.06, 2.1);
-    rail.translate(sx, 1.69, -0.45);
-    bodyParts.push(rail);
-  }
-
-  const fBumper = new THREE.BoxGeometry(1.92, 0.26, 0.18);
-  fBumper.translate(0, 0.36, 2.3);
-  bodyParts.push(fBumper);
-
-  const rBumper = new THREE.BoxGeometry(1.92, 0.26, 0.18);
-  rBumper.translate(0, 0.38, -2.3);
-  bodyParts.push(rBumper);
-
-  const cabinGlass = new THREE.CylinderGeometry(1.12, 1.26, 0.72, 4);
-  cabinGlass.rotateY(Math.PI * 0.25);
-  cabinGlass.scale(1.04, 1.0, 1.88);
-  cabinGlass.translate(0, 1.22, -0.42);
-  glassParts.push(cabinGlass);
-
-  const wheelPos = [
-    [-0.9, 0.38, 1.44],
-    [0.9, 0.38, 1.44],
-    [-0.9, 0.38, -1.44],
-    [0.9, 0.38, -1.44],
-  ];
-  for (const [wx, wy, wz] of wheelPos) {
-    const tire = new THREE.CylinderGeometry(0.38, 0.38, 0.27, 16);
-    tire.rotateZ(Math.PI * 0.5);
-    tire.translate(wx, wy, wz);
-    tireParts.push(tire);
-
-    const rim = new THREE.CylinderGeometry(0.23, 0.23, 0.28, 12);
-    rim.rotateZ(Math.PI * 0.5);
-    rim.translate(wx, wy, wz);
-    rimParts.push(rim);
-  }
-
-  for (const sx of [-0.7, 0.7]) {
-    const hl = new THREE.BoxGeometry(0.34, 0.14, 0.08);
-    hl.translate(sx, 0.74, 2.29);
-    headLightParts.push(hl);
-
-    const tl = new THREE.BoxGeometry(0.36, 0.16, 0.08);
-    tl.translate(sx, 0.78, -2.29);
-    tailLightParts.push(tl);
-  }
-
-  return {
-    bodyGeo: mergeNormalized(bodyParts),
-    glassGeo: mergeNormalized(glassParts),
-    tireGeo: mergeNormalized(tireParts),
-    rimGeo: mergeNormalized(rimParts),
-    headLightGeo: mergeNormalized(headLightParts),
-    tailLightGeo: mergeNormalized(tailLightParts),
-  };
+  return buildSculptedVehicle(true);
 }
 
 /**

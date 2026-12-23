@@ -205,45 +205,140 @@ function makeCuppedCard(w, h, centerOut = new THREE.Vector3(0, 1, 0)) {
 }
 
 /**
+ * Build a curved, tapered organic branch/trunk tube along a CatmullRomCurve3.
+ */
+function makeTaperedBranch(points, rBase, rTip, radialSegs = 7, tubularSegs = 8) {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const geo = new THREE.TubeGeometry(curve, tubularSegs, 1.0, radialSegs, false);
+  const pos = geo.getAttribute('position');
+  const ringCount = radialSegs + 1;
+  for (let s = 0; s <= tubularSegs; s++) {
+    const t = s / tubularSegs;
+    const center = curve.getPointAt(t);
+    const radius = rBase * (1 - t) + rTip * t;
+    for (let r = 0; r < ringCount; r++) {
+      const idx = s * ringCount + r;
+      const vx = pos.getX(idx) - center.x;
+      const vy = pos.getY(idx) - center.y;
+      const vz = pos.getZ(idx) - center.z;
+      pos.setXYZ(idx, center.x + vx * radius, center.y + vy * radius, center.z + vz * radius);
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Add radial AO vertex darkening near the inner trunk/crown center.
+ */
+function applyRadialAO(geo, center = new THREE.Vector3(0, 0.65, 0), maxDist = 0.75) {
+  const pos = geo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const dx = pos.getX(i) - center.x;
+    const dy = pos.getY(i) - center.y;
+    const dz = pos.getZ(i) - center.z;
+    const d = Math.hypot(dx, dy, dz);
+    const ao = 0.46 + 0.54 * Math.min(1.0, d / maxDist);
+    colors[i * 3] = ao;
+    colors[i * 3 + 1] = ao;
+    colors[i * 3 + 2] = ao;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+/**
+ * Inject vertex wind-sway animation driven by `mat.userData.uTime`.
+ */
+function applyWindSwayShader(mat, uTime) {
+  mat.userData.uTime = uTime;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float swayMask = smoothstep(0.22, 0.98, position.y);
+        #ifdef USE_INSTANCING
+          vec3 instOffset = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+        #else
+          vec3 instOffset = vec3(0.0);
+        #endif
+        float phase = uTime * 1.45 + instOffset.x * 0.23 + instOffset.z * 0.19 + position.x * 2.1;
+        transformed.x += sin(phase) * 0.032 * swayMask;
+        transformed.z += cos(phase * 0.83) * 0.024 * swayMask;`
+      );
+  };
+  return mat;
+}
+
+/**
  * Build unit-scaled (height=1, canopyRadius=1) deciduous wood + foliage geometries.
  */
 function buildDeciduousGeometries() {
   const rng = mulberry32(1111);
   const woodParts = [];
 
-  // Tapered trunk (0 to 0.52 height) with slight organic lean
-  const trunkH = 0.52;
-  const trunk = new THREE.CylinderGeometry(0.036, 0.072, trunkH, 8, 3);
-  trunk.translate(0, trunkH * 0.5, 0);
-  woodParts.push(trunk);
+  // Multi-segment curved organic trunk (0 to 0.54 height)
+  woodParts.push(
+    makeTaperedBranch(
+      [
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0.015, 0.18, -0.01),
+        new THREE.Vector3(-0.018, 0.36, 0.015),
+        new THREE.Vector3(0.01, 0.54, 0.0),
+      ],
+      0.078,
+      0.034,
+      8,
+      7
+    )
+  );
 
-  // 5 angled primary branches reaching into crown
-  for (let i = 0; i < 5; i++) {
-    const yaw = (i / 5) * Math.PI * 2 + (rng() - 0.5) * 0.4;
-    const pitch = 0.52 + rng() * 0.35;
-    const len = 0.42 + rng() * 0.14;
-    const br = new THREE.CylinderGeometry(0.014, 0.03, len, 6, 1);
-    br.translate(0, len * 0.5, 0);
-    br.rotateZ(pitch);
-    br.rotateY(yaw);
-    br.translate(0, 0.34 + (i % 2) * 0.09, 0);
-    woodParts.push(br);
+  // 4 curved primary limbs + secondary twigs reaching into crown
+  for (let i = 0; i < 4; i++) {
+    const yaw = (i / 4) * Math.PI * 2 + (rng() - 0.5) * 0.45;
+    const startY = 0.36 + (i % 2) * 0.08;
+    const reach = 0.34 + rng() * 0.14;
+    const tipY = 0.72 + rng() * 0.14;
+    const cx = Math.cos(yaw);
+    const cz = Math.sin(yaw);
+
+    woodParts.push(
+      makeTaperedBranch(
+        [
+          new THREE.Vector3(0, startY, 0),
+          new THREE.Vector3(cx * reach * 0.45, startY + 0.14, cz * reach * 0.45),
+          new THREE.Vector3(cx * reach, tipY, cz * reach),
+        ],
+        0.03,
+        0.01,
+        6,
+        5
+      )
+    );
   }
 
-  // 22 intersecting cupped leaf-cluster cards forming an organic crown (y: 0.38..1.0)
+  // 24 intersecting cupped botanical leaf-sprig cards forming an organic crown (y: 0.38..1.0)
   const foliageParts = [];
-  const cardCount = 22;
+  const cardCount = 24;
   for (let i = 0; i < cardCount; i++) {
     const t = i / cardCount;
     const phi = Math.acos(1 - 2 * ((i + 0.5) / cardCount));
     const theta = i * 2.3999632 + (rng() - 0.5) * 0.3; // golden angle
-    const rad = i < 6 ? 0.25 + rng() * 0.2 : 0.42 + rng() * 0.36;
+    const rad = i < 6 ? 0.24 + rng() * 0.18 : 0.42 + rng() * 0.36;
 
     const cx = Math.sin(phi) * Math.cos(theta) * rad;
     const cz = Math.sin(phi) * Math.sin(theta) * rad;
     const cy = 0.68 + Math.cos(phi) * 0.26 + (rng() - 0.5) * 0.06;
 
-    const cardSize = 0.72 + (1 - Math.abs(t - 0.5)) * 0.25;
+    const cardSize = 0.70 + (1 - Math.abs(t - 0.5)) * 0.26;
     const outDir = new THREE.Vector3(cx, cy - 0.65, cz);
     if (outDir.lengthSq() < 0.001) outDir.set(0, 1, 0);
     const card = makeCuppedCard(cardSize, cardSize, outDir);
@@ -255,9 +350,11 @@ function buildDeciduousGeometries() {
     foliageParts.push(card);
   }
 
+  const foliageGeo = applyRadialAO(mergeNormalized(foliageParts), new THREE.Vector3(0, 0.66, 0), 0.75);
+
   return {
     woodGeo: mergeNormalized(woodParts),
-    foliageGeo: mergeNormalized(foliageParts),
+    foliageGeo,
   };
 }
 
@@ -335,6 +432,9 @@ export function buildRealisticTrees(trees = [], groundAt = () => 0) {
   }
 
   const barkMat = createBarkMaterial();
+  const uTime = { value: 0.0 };
+  group.userData.uTime = uTime;
+  group.userData.treeMats = [];
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
   const rng = mulberry32(3333);
@@ -348,13 +448,18 @@ export function buildRealisticTrees(trees = [], groundAt = () => 0) {
 
   if (deciduousList.length > 0) {
     const { woodGeo, foliageGeo } = buildDeciduousGeometries();
-    const leafMat = new THREE.MeshStandardMaterial({
-      map: createLeafClusterTexture(),
-      alphaTest: 0.45,
-      side: THREE.DoubleSide,
-      roughness: 0.72,
-      metalness: 0.0,
-    });
+    const leafMat = applyWindSwayShader(
+      new THREE.MeshStandardMaterial({
+        map: createLeafClusterTexture(),
+        alphaTest: 0.45,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.72,
+        metalness: 0.0,
+      }),
+      uTime
+    );
+    group.userData.treeMats.push(leafMat);
 
     const trunkInst = new THREE.InstancedMesh(woodGeo, barkMat, deciduousList.length);
     const crownInst = new THREE.InstancedMesh(foliageGeo, leafMat, deciduousList.length);
@@ -386,13 +491,17 @@ export function buildRealisticTrees(trees = [], groundAt = () => 0) {
 
   if (coniferList.length > 0) {
     const { woodGeo, foliageGeo } = buildConiferGeometries();
-    const needleMat = new THREE.MeshStandardMaterial({
-      map: createConiferSprayTexture(),
-      alphaTest: 0.45,
-      side: THREE.DoubleSide,
-      roughness: 0.78,
-      metalness: 0.0,
-    });
+    const needleMat = applyWindSwayShader(
+      new THREE.MeshStandardMaterial({
+        map: createConiferSprayTexture(),
+        alphaTest: 0.45,
+        side: THREE.DoubleSide,
+        roughness: 0.78,
+        metalness: 0.0,
+      }),
+      uTime
+    );
+    group.userData.treeMats.push(needleMat);
 
     const trunkInst = new THREE.InstancedMesh(woodGeo, barkMat, coniferList.length);
     const crownInst = new THREE.InstancedMesh(foliageGeo, needleMat, coniferList.length);
