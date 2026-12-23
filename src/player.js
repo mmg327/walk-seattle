@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createCharacter } from './art/character.js';
 
 function makeCharacter() {
   const g = new THREE.Group();
@@ -48,7 +49,7 @@ function makeCharacter() {
 export class Player {
   constructor(scene, camera, dom, world) {
     this.scene = scene; this.camera = camera; this.dom = dom; this.world = world;
-    this.char = makeCharacter();
+    this.char = createCharacter();
     scene.add(this.char.g);
     this.pos = new THREE.Vector3();
     this.heading = 0; // radians, 0 = facing north (-z)

@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { Water } from 'three/addons/objects/Water.js';
+import { createFacadeMaterials } from './art/facades.js';
+import { buildRealisticTrees } from './art/trees.js';
+import { buildStreetlights as buildArtStreetlights } from './art/props.js';
 
 // ------------------------------------------------------------ helpers
 export function hash(n) {
@@ -436,8 +439,11 @@ const PALETTE_LOW = ['#b5a48c', '#a05a48', '#8f4c3c', '#c9bda6', '#d8d2c4', '#9c
 const PALETTE_TALL = ['#7c8a96', '#5f7182', '#9aa6ae', '#4e5d6b', '#b9c0c4', '#8b9da8', '#a9a39a', '#d0cdc5'];
 
 export function buildBuildings(data, hf, skip = []) {
-  const walls = { pos: [], nor: [], uv: [], col: [] };
+  const matMap = createFacadeMaterials();
+  const styles = ['glassTower', 'historicBrick', 'concreteOffice', 'limestoneCivic', 'retailStorefront'];
+  const buckets = Object.fromEntries(styles.map((s) => [s, { pos: [], nor: [], uv: [], col: [] }]));
   const roofs = { pos: [], nor: [], col: [] };
+  const roofRects = [];
   const colliders = [];
   const tmp = new THREE.Color();
   const groupBase = (data.outlines || []).map((p) => {
@@ -474,15 +480,25 @@ export function buildBuildings(data, hf, skip = []) {
     const bottom = base + (b.m || 0) - (b.m ? 0 : 1.0);
     const top = base + Math.max(h, (b.m || 0) + 0.5);
 
+    // Pick PBR architectural style
+    let style = 'concreteOffice';
+    if (h > 48) style = seed < 0.72 ? 'glassTower' : 'concreteOffice';
+    else if (b.k === 'retail' || b.k === 'commercial') style = seed < 0.55 ? 'retailStorefront' : 'historicBrick';
+    else if (b.k === 'civic' || b.k === 'public' || b.k === 'church') style = 'limestoneCivic';
+    else if (h < 22) style = seed < 0.45 ? 'historicBrick' : seed < 0.75 ? 'retailStorefront' : 'limestoneCivic';
+    else style = seed < 0.4 ? 'glassTower' : seed < 0.7 ? 'concreteOffice' : 'historicBrick';
+
     if (b.c) {
       const firstCol = String(b.c).split(';')[0].trim();
-      try { tmp.set(firstCol); } catch { tmp.set(PALETTE_LOW[0]); }
+      try { tmp.set(firstCol); } catch { tmp.set('#ffffff'); }
+    } else {
+      // Subtle tint multiplier so PBR facade textures keep their natural brick/glass/limestone color
+      tmp.setHSL(seed * 0.08, 0.08, 0.85 + seed * 0.15);
     }
-    else tmp.set((h > 45 ? PALETTE_TALL : PALETTE_LOW)[Math.floor(seed * 1000) % (h > 45 ? PALETTE_TALL.length : PALETTE_LOW.length)]);
     const col = tmp.clone();
-    const roofCol = col.clone().multiplyScalar(0.62).lerp(new THREE.Color(0x55575a), 0.5);
+    const roofCol = new THREE.Color(0x4b4e52).lerp(col, 0.2);
 
-    // walls
+    const W = buckets[style];
     let u = 0;
     const floorH = b.k === 'house' ? 3 : 3.6;
     const vOff = Math.floor(seed * 8);
@@ -493,15 +509,12 @@ export function buildBuildings(data, hf, skip = []) {
       const nx = -(bz - az) / len, nz = (bx - ax) / len;
       const u0 = u / 3.2, u1 = (u + len) / 3.2;
       const v0 = (bottom - base) / floorH + vOff, v1 = (top - base) / floorH + vOff;
-      const W = walls;
-      // tri 1: a_b, b_b, b_t ; tri 2: a_b, b_t, a_t
       W.pos.push(ax, bottom, az, bx, bottom, bz, bx, top, bz, ax, bottom, az, bx, top, bz, ax, top, az);
       for (let k = 0; k < 6; k++) { W.nor.push(nx, 0, nz); W.col.push(col.r, col.g, col.b); }
       W.uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
       u += len;
       if (!b.roof && (b.m || 0) < 2.5) colliders.push(ax, az, bx, bz);
     }
-    // roof
     const contour = p.map(([x, z]) => new THREE.Vector2(x, z));
     let tris;
     try { tris = THREE.ShapeUtils.triangulateShape(contour, []); } catch { tris = []; }
@@ -512,28 +525,10 @@ export function buildBuildings(data, hf, skip = []) {
       roofs.pos.push(A[0], top, A[1], B[0], top, B[1], C[0], top, C[1]);
       for (let k = 0; k < 3; k++) { roofs.nor.push(0, 1, 0); roofs.col.push(roofCol.r, roofCol.g, roofCol.b); }
     }
-    if (!b.roof && area > 220 && tris.length) {
-      // procedural roof penthouse / HVAC unit for skyline realism
-      const bw = Math.min(8, Math.max(2.5, (bx1 - bx0) * 0.22));
-      const bd = Math.min(8, Math.max(2.5, (bz1 - bz0) * 0.22));
-      const bh = h > 40 ? 3.5 + seed * 3 : 1.6 + seed * 1.4;
-      const hx0 = cx - bw / 2, hx1 = cx + bw / 2, hz0 = cz - bd / 2, hz1 = cz + bd / 2;
-      if (pointInPoly(hx0, hz0, p) && pointInPoly(hx1, hz1, p)) {
-        const pc = roofCol.clone().multiplyScalar(0.82);
-        const pushQ = (ax, ay, az, bx, by, bz, cx2, cy2, cz2, dx, dy, dz, nx, ny, nz) => {
-          roofs.pos.push(ax, ay, az, bx, by, bz, cx2, cy2, cz2, ax, ay, az, cx2, cy2, cz2, dx, dy, dz);
-          for (let k = 0; k < 6; k++) { roofs.nor.push(nx, ny, nz); roofs.col.push(pc.r, pc.g, pc.b); }
-        };
-        const y0 = top, y1 = top + bh;
-        pushQ(hx0, y1, hz0, hx0, y1, hz1, hx1, y1, hz1, hx1, y1, hz0, 0, 1, 0);
-        pushQ(hx0, y0, hz1, hx1, y0, hz1, hx1, y1, hz1, hx0, y1, hz1, 0, 0, 1);
-        pushQ(hx1, y0, hz0, hx0, y0, hz0, hx0, y1, hz0, hx1, y1, hz0, 0, 0, -1);
-        pushQ(hx1, y0, hz1, hx1, y0, hz0, hx1, y1, hz0, hx1, y1, hz1, 1, 0, 0);
-        pushQ(hx0, y0, hz0, hx0, y0, hz1, hx0, y1, hz1, hx0, y1, hz0, -1, 0, 0);
-      }
+    if (!b.roof && area > 180 && tris.length) {
+      roofRects.push({ x: cx, z: cz, w: (bx1 - bx0) * 0.65, d: (bz1 - bz0) * 0.65, y: top });
     }
     if (b.roof) {
-      // underside of canopies
       for (const [ia, ib, ic] of tris) {
         let A = p[ia], B = p[ib], C = p[ic];
         const cross = (B[1] - A[1]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[1] - A[1]);
@@ -544,28 +539,32 @@ export function buildBuildings(data, hf, skip = []) {
     }
   }
 
-  const tex = windowTextures();
-  const wallGeo = new THREE.BufferGeometry();
-  wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(walls.pos, 3));
-  wallGeo.setAttribute('normal', new THREE.Float32BufferAttribute(walls.nor, 3));
-  wallGeo.setAttribute('uv', new THREE.Float32BufferAttribute(walls.uv.map((v, i) => (i % 2 ? v / 8 : v / 8)), 2));
-  wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(walls.col, 3));
-  const wallMat = new THREE.MeshStandardMaterial({
-    vertexColors: true, map: tex.map, emissiveMap: tex.emissive, emissive: 0xffffff, emissiveIntensity: 0,
-    roughnessMap: tex.roughness, metalnessMap: tex.metalness, normalMap: tex.normal,
-    roughness: 1, metalness: 1, envMapIntensity: 1.25,
-  });
+  const group = new THREE.Group();
+  const facadeMats = [];
+  for (const s of styles) {
+    const W = buckets[s];
+    if (!W.pos.length) continue;
+    const wallGeo = new THREE.BufferGeometry();
+    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(W.pos, 3));
+    wallGeo.setAttribute('normal', new THREE.Float32BufferAttribute(W.nor, 3));
+    wallGeo.setAttribute('uv', new THREE.Float32BufferAttribute(W.uv.map((v) => v / 8), 2));
+    wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(W.col, 3));
+    const mat = matMap[s];
+    mat.vertexColors = true;
+    facadeMats.push(mat);
+    const wm = new THREE.Mesh(wallGeo, mat);
+    wm.castShadow = true; wm.receiveShadow = true;
+    group.add(wm);
+  }
   const roofGeo = new THREE.BufferGeometry();
   roofGeo.setAttribute('position', new THREE.Float32BufferAttribute(roofs.pos, 3));
   roofGeo.setAttribute('normal', new THREE.Float32BufferAttribute(roofs.nor, 3));
   roofGeo.setAttribute('color', new THREE.Float32BufferAttribute(roofs.col, 3));
   const roofMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-
-  const group = new THREE.Group();
-  const wm = new THREE.Mesh(wallGeo, wallMat);
   const rm = new THREE.Mesh(roofGeo, roofMat);
-  for (const m of [wm, rm]) { m.castShadow = true; m.receiveShadow = true; group.add(m); }
-  return { group, wallMat, colliders: new Float32Array(colliders) };
+  rm.castShadow = true; rm.receiveShadow = true;
+  group.add(rm);
+  return { group, facadeMats, roofRects, colliders: new Float32Array(colliders) };
 }
 
 // ------------------------------------------------------------ trees
@@ -583,42 +582,7 @@ export function buildTrees(data, hf) {
       if (pointInPoly(x, z, a.p)) pts.push([x, z]);
     }
   }
-  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 1, 7);
-  trunkGeo.translate(0, 0.5, 0);
-  // 3-lobe organic canopy instead of a single low-poly blob
-  const leafGeo = new THREE.DodecahedronGeometry(0.75, 1);
-  const trunk = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x4d3828, roughness: 0.95 }), pts.length);
-  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), pts.length * 3);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
-  const c = new THREE.Color();
-  const greens = [0x3b662c, 0x4a7834, 0x2d5428, 0x568438, 0x385b32, 0x62883c];
-  pts.forEach(([x, z], i) => {
-    const r = hash(i * 31 + 7);
-    const y = hf.at(x, z);
-    const th = 2.6 + r * 3.2;
-    m.compose(v.set(x, y, z), q.identity(), s.set(1, th, 1));
-    trunk.setMatrixAt(i, m);
-    const rad = 1.6 + r * 2.0;
-    const evergreen = r > 0.78;
-    const baseCol = new THREE.Color(evergreen ? 0x254426 : greens[Math.floor(r * 97) % greens.length]);
-    for (let k = 0; k < 3; k++) {
-      const idx = i * 3 + k;
-      const a = r * 6.28 + k * 2.09;
-      const ox = evergreen ? 0 : Math.cos(a) * rad * 0.42;
-      const oz = evergreen ? 0 : Math.sin(a) * rad * 0.42;
-      const oy = evergreen ? th + k * rad * 0.95 : th + rad * (0.55 + (k === 0 ? 0.35 : 0));
-      const kr = evergreen ? rad * (1.0 - k * 0.25) : rad * (k === 0 ? 1.05 : 0.82);
-      q.setFromAxisAngle(v.set(0, 1, 0), a);
-      m.compose(v.set(x + ox, y + oy, z + oz), q, evergreen ? s.set(kr * 0.85, kr * 1.4, kr * 0.85) : s.set(kr, kr * 0.8, kr));
-      leaves.setMatrixAt(idx, m);
-      leaves.setColorAt(idx, c.copy(baseCol).offsetHSL(0, 0, (k - 1) * 0.03));
-    }
-  });
-  trunk.castShadow = leaves.castShadow = true;
-  leaves.receiveShadow = true;
-  const group = new THREE.Group();
-  group.add(trunk, leaves);
-  return group;
+  return buildRealisticTrees(pts.map(([x, z]) => ({ x, z })), (x, z) => hf.at(x, z));
 }
 
 // ------------------------------------------------------------ monorail
@@ -678,30 +642,13 @@ export function buildStreetlights(data, hf) {
         const off = r.w * 0.5 + 1.1;
         const x = ax + (bx - ax) * t + nx * off;
         const z = az + (bz - az) * t + nz * off;
-        if (hf.at(x, z) > 0.8) spots.push([x, z]);
-        acc += 55;
+        if (hf.at(x, z) > 0.8) spots.push({ x, z, yaw: Math.atan2(nx, nz) });
+        acc += 60;
       }
       acc -= len;
     }
   }
-  const poleGeo = new THREE.CylinderGeometry(0.07, 0.11, 6.2, 6);
-  poleGeo.translate(0, 3.1, 0);
-  const bulbGeo = new THREE.SphereGeometry(0.24, 8, 6);
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2a3036, roughness: 0.4, metalness: 0.7 });
-  const bulbMat = new THREE.MeshStandardMaterial({ color: 0xfff3d6, emissive: 0xffb85c, emissiveIntensity: 0 });
-  const poles = new THREE.InstancedMesh(poleGeo, poleMat, spots.length);
-  const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, spots.length);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3();
-  spots.forEach(([x, z], i) => {
-    const y = hf.at(x, z);
-    m.compose(v.set(x, y, z), q, s);
-    poles.setMatrixAt(i, m);
-    m.compose(v.set(x, y + 6.2, z), q, s);
-    bulbs.setMatrixAt(i, m);
-  });
-  const group = new THREE.Group();
-  group.add(poles, bulbs);
-  return { group, bulbMat };
+  return buildArtStreetlights(spots, (x, z) => hf.at(x, z));
 }
 
 // ------------------------------------------------------------ collision grid

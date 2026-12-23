@@ -4,6 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { HeightField, buildTerrain, buildBuildings, buildTrees, buildMonorail, buildStreetlights, Collider, pointInPoly } from './world.js';
+import { buildStreetFurniture } from './art/props.js';
+import { buildRoofDetails } from './art/roofDetails.js';
 import { Player } from './player.js';
 import { Environment } from './env.js';
 import { buildLandmarks, PLACES, placeXZ } from './landmarks.js';
@@ -74,15 +76,17 @@ async function main() {
   const landmarks = buildLandmarks(data, world);
   const bld = buildBuildings(data, hf, landmarks.skip);
   scene.add(bld.group);
+  scene.add(buildRoofDetails(bld.roofRects));
   world.collider = new Collider(bld.colliders);
 
-  setLoad('Planting trees…', 0.8);
+  setLoad('Planting trees & street props…', 0.8);
   await tick();
   scene.add(buildTrees(data, hf));
   const mono = buildMonorail(data, hf);
   scene.add(mono.group);
   const lights = buildStreetlights(data, hf);
   scene.add(lights.group);
+  scene.add(buildStreetFurniture(data.roads, data.areas, (x, z) => hf.at(x, z)));
   scene.add(landmarks.group);
 
   // Moving Seattle Center Monorail train along the longest track path
@@ -221,8 +225,8 @@ async function main() {
   function frame() {
     const dt = Math.min(clock.getDelta(), 0.1);
     player.update(dt);
-    env.update(dt, player.pos, terrain.groundMats, terrain.water, bld.wallMat);
-    lights.bulbMat.emissiveIntensity = env.night * 3.5;
+    env.update(dt, player.pos, terrain.groundMats, terrain.water, bld.facadeMats);
+    lights.lensMat.emissiveIntensity = env.night * 3.8;
     if (monoTrain && monoCurve) {
       const t = 0.5 - 0.5 * Math.cos(performance.now() * 0.00012);
       const p = monoCurve.getPointAt(t);

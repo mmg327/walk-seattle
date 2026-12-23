@@ -102,7 +102,7 @@ export class Environment {
     } catch { this.audio = { gain: null }; }
   }
 
-  update(dt, focus, groundMats, water, wallMat) {
+  update(dt, focus, groundMats, water, facadeMats) {
     this.hour = (this.hour + (dt * this.timeScale * 24) / (24 * 60)) % 24;
     this.rainAmt += ((this.raining ? 1 : 0) - this.rainAmt) * Math.min(1, dt * 0.6);
     const r = this.rainAmt;
@@ -161,7 +161,7 @@ export class Environment {
     this.stars.material.opacity = Math.max(0, this.night - 0.3) * (1 - r);
     this.stars.position.copy(focus);
 
-    wallMat.emissiveIntensity = this.night * 1.6;
+    for (const fm of facadeMats) fm.emissiveIntensity = this.night * 1.8;
     // wet look & rain puddles
     for (const m of groundMats) {
       m.roughness = 0.94 - r * 0.45;
