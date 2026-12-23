@@ -162,8 +162,12 @@ export class Environment {
     this.stars.position.copy(focus);
 
     wallMat.emissiveIntensity = this.night * 1.6;
-    // wet look
-    for (const m of groundMats) { m.roughness = 0.95 - r * 0.55; m.color.setScalar(1 - r * 0.25); }
+    // wet look & rain puddles
+    for (const m of groundMats) {
+      m.roughness = 0.94 - r * 0.45;
+      m.color.setScalar(1 - r * 0.25);
+      if (m.userData.uRain) m.userData.uRain.value = r;
+    }
     if (water?.material?.uniforms) {
       const wu = water.material.uniforms;
       wu.time.value += dt * (0.45 + r * 0.35);

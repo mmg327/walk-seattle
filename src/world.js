@@ -240,12 +240,33 @@ function waterNormalsTex(size = 256) {
   return tex;
 }
 
+// seamless tiling detail map: R = asphalt/concrete grain, G = puddle mask
+function groundDetailTex(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * Math.PI * 2, v = (y / size) * Math.PI * 2;
+      const puddle = Math.sin(u * 2 + 0.4) * Math.cos(v * 2 - 0.7) + 0.5 * Math.sin(u * 3 - v * 2);
+      const grain = 110 + (Math.random() - 0.5) * 60;
+      const i = (y * size + x) * 4;
+      data[i] = Math.max(0, Math.min(255, grain));
+      data[i + 1] = Math.max(0, Math.min(255, Math.round((puddle * 0.5 + 0.5) * 255)));
+      data[i + 2] = 128;
+      data[i + 3] = 255;
+    }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // ------------------------------------------------------------ terrain
 export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048, waterTexSize = 1024) {
   const group = new THREE.Group();
   const N = 4;
   const TEX = Math.min(maxTex, renderer.capabilities.maxTextureSize);
   const aniso = renderer.capabilities.getMaxAnisotropy();
+  const detailTex = groundDetailTex(256);
   const chunks = [];
   for (let cj = 0; cj < N; cj++)
     for (let ci = 0; ci < N; ci++) {
@@ -287,7 +308,25 @@ export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048, wate
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = aniso;
-      const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+      const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0.02 });
+      mat.userData.uRain = { value: 0 };
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uDetail = { value: detailTex };
+        shader.uniforms.uRain = mat.userData.uRain;
+        shader.fragmentShader = 'uniform sampler2D uDetail;\nuniform float uRain;\n' + shader.fragmentShader;
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           vec2 dDet = texture2D(uDetail, vMapUv * 110.0).rg;
+           diffuseColor.rgb *= (0.88 + dDet.r * 0.24);`,
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           float puddle = smoothstep(0.62 - uRain * 0.25, 0.85 - uRain * 0.2, texture2D(uDetail, vMapUv * 22.0).g) * uRain;
+           roughnessFactor = mix(roughnessFactor, 0.07, puddle);`,
+        );
+      };
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = true;
       group.add(mesh);
@@ -330,22 +369,57 @@ function windowTextures() {
   const cell = S / B;
   const base = document.createElement('canvas');
   const emi = document.createElement('canvas');
-  base.width = base.height = emi.width = emi.height = S;
+  const rough = document.createElement('canvas');
+  const metal = document.createElement('canvas');
+  const norm = document.createElement('canvas');
+  for (const c of [base, emi, rough, metal, norm]) { c.width = c.height = S; }
   const g = base.getContext('2d'), e = emi.getContext('2d');
-  g.fillStyle = '#ffffff'; g.fillRect(0, 0, S, S);
+  const rg = rough.getContext('2d'), mg = metal.getContext('2d'), ng = norm.getContext('2d');
+
+  // Subtle concrete/masonry grain on walls
+  g.fillStyle = '#f2f0ec'; g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 4000; i++) {
+    const v = 225 + Math.random() * 25;
+    g.fillStyle = `rgb(${v},${v},${v - 2})`;
+    g.fillRect(Math.random() * S, Math.random() * S, 2, 2);
+  }
   e.fillStyle = '#000'; e.fillRect(0, 0, S, S);
+  rg.fillStyle = '#dedede'; rg.fillRect(0, 0, S, S); // matte walls (~0.87 roughness)
+  mg.fillStyle = '#080808'; mg.fillRect(0, 0, S, S); // non-metallic walls
+  ng.fillStyle = 'rgb(128,128,255)'; ng.fillRect(0, 0, S, S);
+
   for (let r = 0; r < B; r++)
     for (let c = 0; c < B; c++) {
-      const x = c * cell + cell * 0.16, y = r * cell + cell * 0.2, w = cell * 0.68, h = cell * 0.58;
-      const shade = 70 + Math.random() * 40;
-      g.fillStyle = `rgb(${shade},${shade + 8},${shade + 18})`;
+      const x = c * cell + cell * 0.14, y = r * cell + cell * 0.18, w = cell * 0.72, h = cell * 0.62;
+      // recessed dark frame
+      g.fillStyle = '#383d42';
+      g.fillRect(x - 2, y - 2, w + 4, h + 4);
+      // normal bevel around window recess
+      ng.fillStyle = 'rgb(128,60,255)'; ng.fillRect(x - 2, y - 2, w + 4, 2);
+      ng.fillStyle = 'rgb(128,196,255)'; ng.fillRect(x - 2, y + h, w + 4, 2);
+      ng.fillStyle = 'rgb(60,128,255)'; ng.fillRect(x - 2, y, 2, h);
+      ng.fillStyle = 'rgb(196,128,255)'; ng.fillRect(x + w, y, 2, h);
+
+      // reflective glass pane
+      const shade = 48 + Math.random() * 34;
+      g.fillStyle = `rgb(${shade},${shade + 12},${shade + 22})`;
       g.fillRect(x, y, w, h);
-      g.fillStyle = '#ffffff30';
-      g.fillRect(x, y, w, h * 0.15);
-      if (Math.random() < 0.42) {
-        const warm = Math.random() < 0.8;
-        e.fillStyle = warm ? `hsl(${38 + Math.random() * 12},90%,${55 + Math.random() * 20}%)` : `hsl(200,60%,${70 + Math.random() * 15}%)`;
-        e.fillRect(x, y, w, h);
+      // subtle interior blind/reflection gradient
+      const grad = g.createLinearGradient(x, y, x, y + h);
+      grad.addColorStop(0, '#ffffff28');
+      grad.addColorStop(0.45, '#ffffff08');
+      grad.addColorStop(1, '#00000022');
+      g.fillStyle = grad;
+      g.fillRect(x, y, w, h);
+
+      // glossy glass in roughness & metallic in metalness
+      rg.fillStyle = '#181818'; rg.fillRect(x, y, w, h); // ~0.09 roughness -> crisp sky reflection
+      mg.fillStyle = '#787878'; mg.fillRect(x, y, w, h); // ~0.47 metalness -> glass Fresnel look
+
+      if (Math.random() < 0.44) {
+        const warm = Math.random() < 0.78;
+        e.fillStyle = warm ? `hsl(${36 + Math.random() * 14},92%,${55 + Math.random() * 20}%)` : `hsl(198,65%,${70 + Math.random() * 15}%)`;
+        e.fillRect(x + 1, y + 1, w - 2, h - 2);
       }
     }
   const mk = (c, srgb) => {
@@ -355,7 +429,7 @@ function windowTextures() {
     t.anisotropy = 8;
     return t;
   };
-  return { map: mk(base, true), emissive: mk(emi, true) };
+  return { map: mk(base, true), emissive: mk(emi, true), roughness: mk(rough, false), metalness: mk(metal, false), normal: mk(norm, false) };
 }
 
 const PALETTE_LOW = ['#b5a48c', '#a05a48', '#8f4c3c', '#c9bda6', '#d8d2c4', '#9c9a94', '#b8865e', '#7d7d7a', '#c2b59b', '#e0dccf'];
@@ -438,6 +512,26 @@ export function buildBuildings(data, hf, skip = []) {
       roofs.pos.push(A[0], top, A[1], B[0], top, B[1], C[0], top, C[1]);
       for (let k = 0; k < 3; k++) { roofs.nor.push(0, 1, 0); roofs.col.push(roofCol.r, roofCol.g, roofCol.b); }
     }
+    if (!b.roof && area > 220 && tris.length) {
+      // procedural roof penthouse / HVAC unit for skyline realism
+      const bw = Math.min(8, Math.max(2.5, (bx1 - bx0) * 0.22));
+      const bd = Math.min(8, Math.max(2.5, (bz1 - bz0) * 0.22));
+      const bh = h > 40 ? 3.5 + seed * 3 : 1.6 + seed * 1.4;
+      const hx0 = cx - bw / 2, hx1 = cx + bw / 2, hz0 = cz - bd / 2, hz1 = cz + bd / 2;
+      if (pointInPoly(hx0, hz0, p) && pointInPoly(hx1, hz1, p)) {
+        const pc = roofCol.clone().multiplyScalar(0.82);
+        const pushQ = (ax, ay, az, bx, by, bz, cx2, cy2, cz2, dx, dy, dz, nx, ny, nz) => {
+          roofs.pos.push(ax, ay, az, bx, by, bz, cx2, cy2, cz2, ax, ay, az, cx2, cy2, cz2, dx, dy, dz);
+          for (let k = 0; k < 6; k++) { roofs.nor.push(nx, ny, nz); roofs.col.push(pc.r, pc.g, pc.b); }
+        };
+        const y0 = top, y1 = top + bh;
+        pushQ(hx0, y1, hz0, hx0, y1, hz1, hx1, y1, hz1, hx1, y1, hz0, 0, 1, 0);
+        pushQ(hx0, y0, hz1, hx1, y0, hz1, hx1, y1, hz1, hx0, y1, hz1, 0, 0, 1);
+        pushQ(hx1, y0, hz0, hx0, y0, hz0, hx0, y1, hz0, hx1, y1, hz0, 0, 0, -1);
+        pushQ(hx1, y0, hz1, hx1, y0, hz0, hx1, y1, hz0, hx1, y1, hz1, 1, 0, 0);
+        pushQ(hx0, y0, hz0, hx0, y0, hz1, hx0, y1, hz1, hx0, y1, hz0, -1, 0, 0);
+      }
+    }
     if (b.roof) {
       // underside of canopies
       for (const [ia, ib, ic] of tris) {
@@ -458,7 +552,8 @@ export function buildBuildings(data, hf, skip = []) {
   wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(walls.col, 3));
   const wallMat = new THREE.MeshStandardMaterial({
     vertexColors: true, map: tex.map, emissiveMap: tex.emissive, emissive: 0xffffff, emissiveIntensity: 0,
-    roughness: 0.8, metalness: 0.05,
+    roughnessMap: tex.roughness, metalnessMap: tex.metalness, normalMap: tex.normal,
+    roughness: 1, metalness: 1, envMapIntensity: 1.25,
   });
   const roofGeo = new THREE.BufferGeometry();
   roofGeo.setAttribute('position', new THREE.Float32BufferAttribute(roofs.pos, 3));
