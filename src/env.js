@@ -63,6 +63,17 @@ export class Environment {
     this.sunDir = new THREE.Vector3();
     this.night = 0;
     this.audio = null;
+
+    // Live Sky IBL via PMREMGenerator so glass & metal reflect the real sky
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.pmrem.compileEquirectangularShader();
+    this.iblScene = new THREE.Scene();
+    this.iblSky = new Sky();
+    this.iblSky.scale.setScalar(1000);
+    this.iblScene.add(this.iblSky);
+    this.envRT = null;
+    this.lastIblHour = -99;
+    this.lastIblRain = -99;
   }
 
   setRain(on) {
@@ -91,7 +102,7 @@ export class Environment {
     } catch { this.audio = { gain: null }; }
   }
 
-  update(dt, focus, groundMats, waterMat, wallMat) {
+  update(dt, focus, groundMats, water, wallMat) {
     this.hour = (this.hour + (dt * this.timeScale * 24) / (24 * 60)) % 24;
     this.rainAmt += ((this.raining ? 1 : 0) - this.rainAmt) * Math.min(1, dt * 0.6);
     const r = this.rainAmt;
@@ -130,13 +141,37 @@ export class Environment {
     this.sky.material.uniforms.mieCoefficient.value = 0.006 + r * 0.02;
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.95, 0.72, r) * THREE.MathUtils.lerp(1, 0.58, this.night);
 
+    // Refresh Sky IBL cubemap when sun or rain changes noticeably
+    if (Math.abs(this.hour - this.lastIblHour) > 0.1 || Math.abs(r - this.lastIblRain) > 0.08) {
+      this.lastIblHour = this.hour;
+      this.lastIblRain = r;
+      const iu = this.iblSky.material.uniforms;
+      iu.sunPosition.value.copy(this.sunDir);
+      iu.rayleigh.value = u.rayleigh.value;
+      iu.turbidity.value = u.turbidity.value;
+      iu.mieCoefficient.value = u.mieCoefficient.value;
+      iu.mieDirectionalG.value = u.mieDirectionalG.value;
+      const nextRT = this.pmrem.fromScene(this.iblScene, 0.04);
+      this.scene.environment = nextRT.texture;
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.85, 0.25, this.night) * (1 - r * 0.35);
+      this.envRT?.dispose();
+      this.envRT = nextRT;
+    }
+
     this.stars.material.opacity = Math.max(0, this.night - 0.3) * (1 - r);
     this.stars.position.copy(focus);
 
     wallMat.emissiveIntensity = this.night * 1.6;
     // wet look
     for (const m of groundMats) { m.roughness = 0.95 - r * 0.55; m.color.setScalar(1 - r * 0.25); }
-    waterMat.color.set(0x2a5068).lerp(new THREE.Color(0x0b1620), this.night).lerp(new THREE.Color(0x56646c), r * 0.5 * day);
+    if (water?.material?.uniforms) {
+      const wu = water.material.uniforms;
+      wu.time.value += dt * (0.45 + r * 0.35);
+      wu.sunDirection.value.copy(this.sunDir).normalize();
+      wu.sunColor.value.copy(sunCol).multiplyScalar(day * (1 - r * 0.7));
+      wu.waterColor.value.set(0x0e3346).lerp(new THREE.Color(0x050c12), this.night).lerp(new THREE.Color(0x28363e), r * 0.5 * day);
+      wu.distortionScale.value = 2.4 + r * 1.8;
+    }
 
     // rain particles
     this.rain.visible = r > 0.02;

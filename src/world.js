@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { Water } from 'three/addons/objects/Water.js';
 
 // ------------------------------------------------------------ helpers
 export function hash(n) {
@@ -206,8 +207,41 @@ export function paintGround(ctx, data, hf, view, opts = {}) {
   }
 }
 
+// seamless procedural wave normal map for realistic Water
+function waterNormalsTex(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const h = new Float32Array(size * size);
+  const waves = [
+    [2, 3, 1.0], [-3, 2, 0.8], [5, -4, 0.5], [-6, -5, 0.4], [9, 7, 0.25], [-11, 8, 0.2],
+  ];
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      let v = 0;
+      const u = (x / size) * Math.PI * 2, w = (y / size) * Math.PI * 2;
+      for (const [fx, fy, a] of waves) v += Math.sin(u * fx + w * fy) * a;
+      h[y * size + x] = v;
+    }
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size, xp = (x + 1) % size;
+      const ym = (y - 1 + size) % size, yp = (y + 1) % size;
+      const dx = (h[y * size + xm] - h[y * size + xp]) * 0.45;
+      const dy = (h[ym * size + x] - h[yp * size + x]) * 0.45;
+      const l = Math.hypot(dx, dy, 1);
+      const i = (y * size + x) * 4;
+      data[i] = Math.round(((dx / l) * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round(((dy / l) * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round(((1 / l) * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // ------------------------------------------------------------ terrain
-export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048) {
+export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048, waterTexSize = 1024) {
   const group = new THREE.Group();
   const N = 4;
   const TEX = Math.min(maxTex, renderer.capabilities.maxTextureSize);
@@ -261,14 +295,19 @@ export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048) {
       onProgress?.((cj * N + ci + 1) / (N * N));
     }
 
-  // water
-  const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(30000, 30000),
-    new THREE.MeshStandardMaterial({ color: 0x2a5068, roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.92 }),
-  );
+  // reflective animated water
+  const water = new Water(new THREE.PlaneGeometry(30000, 30000), {
+    textureWidth: waterTexSize,
+    textureHeight: waterTexSize,
+    waterNormals: waterNormalsTex(256),
+    sunDirection: new THREE.Vector3(0.5, 0.7, 0.3).normalize(),
+    sunColor: 0xffffff,
+    waterColor: 0x0e3346,
+    distortionScale: 2.8,
+    fog: true,
+  });
   water.rotation.x = -Math.PI / 2;
   water.position.y = 0;
-  water.receiveShadow = true;
   group.add(water);
 
   // distant land ring so the world doesn't end in a cliff (east / north / south)
@@ -282,7 +321,7 @@ export function buildTerrain(data, hf, renderer, onProgress, maxTex = 2048) {
   mk(b.maxX + 3000, 0, 6000, 20000, 60); // Capitol Hill / First Hill side
   mk(0, b.minZ - 2500, b.maxX - b.minX + 400, 5000, 40); // Queen Anne side (north)
   mk(800, b.maxZ + 2500, b.maxX - b.minX - 1600, 5000, 8); // SODO (south)
-  return { group, chunks, water, waterMat: water.material, groundMats: chunks.map((c) => c.material) };
+  return { group, chunks, water, groundMats: chunks.map((c) => c.material) };
 }
 
 // ------------------------------------------------------------ buildings

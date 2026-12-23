@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { HeightField, buildTerrain, buildBuildings, buildTrees, buildMonorail, Collider, pointInPoly } from './world.js';
 import { Player } from './player.js';
 import { Environment } from './env.js';
@@ -30,17 +34,26 @@ async function main() {
   const scene = new THREE.Scene();
   const aspect = innerWidth / innerHeight;
   const camera = new THREE.PerspectiveCamera(aspect < 0.8 ? 75 : 60, aspect, 0.1, 25000);
+
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.32, 0.45, 0.92);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+
   addEventListener('resize', () => {
     const a = innerWidth / innerHeight;
     camera.fov = a < 0.8 ? 75 : 60;
     camera.aspect = a;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight, false);
+    composer.setSize(innerWidth, innerHeight);
   });
 
   // piers are baked into the height field, so walkable = above water or on a pier
   const piers = data.areas.filter((a) => a.k === 'pier');
   const world = {
+    bounds: data.bounds,
     ground: (x, z) => Math.max(hf.at(x, z), 0),
     collide: (x, z, r) => (world.collider ? world.collider.resolve(x, z, r) : [x, z]),
     walkable: (x, z) => {
@@ -53,7 +66,7 @@ async function main() {
 
   setLoad('Painting streets and sidewalks…', 0.15);
   await tick();
-  const terrain = buildTerrain(data, hf, renderer, (f) => setLoad('Painting streets and sidewalks…', 0.15 + f * 0.45), isMobile ? 1024 : 2048);
+  const terrain = buildTerrain(data, hf, renderer, (f) => setLoad('Painting streets and sidewalks…', 0.15 + f * 0.45), isMobile ? 1024 : 2048, isMobile ? 512 : 1024);
   scene.add(terrain.group);
 
   setLoad('Raising buildings…', 0.62);
@@ -95,6 +108,7 @@ async function main() {
   if (qp.has('hour')) env.hour = Number(qp.get('hour')) || env.hour;
   if (qp.get('rain') === '1') env.setRain(true);
   if (qp.has('dist')) player.dist = Number(qp.get('dist')) || player.dist;
+  if (qp.get('fly') === '1') player.toggleFly();
   const mini = new MiniMap(data, hf, $('minimap'), $('bigmap-c'));
 
   $('loading').classList.add('hidden');
@@ -137,6 +151,21 @@ async function main() {
     player.jogToggle = !player.jogToggle;
     $('btn-jog').classList.toggle('active', player.jogToggle);
   });
+  player.onFlyChange = (f) => {
+    $('btn-fly').classList.toggle('active', f);
+    $('fly-btns').classList.toggle('hidden', !f);
+    toast(f ? 'Flight mode! 🕊️<small>Space/C (or ▲/▼) to climb &amp; dive</small>' : 'Back on foot');
+  };
+  $('btn-fly').addEventListener('click', () => player.toggleFly());
+  const holdBtn = (el, onChange) => {
+    el.addEventListener('touchstart', (e) => { e.preventDefault(); onChange(true); }, { passive: false });
+    el.addEventListener('touchend', () => onChange(false));
+    el.addEventListener('touchcancel', () => onChange(false));
+    el.addEventListener('mousedown', () => onChange(true));
+    addEventListener('mouseup', () => onChange(false));
+  };
+  holdBtn($('btn-up'), (v) => (player.flyUp = v));
+  holdBtn($('btn-down'), (v) => (player.flyDown = v));
 
   // Virtual thumbstick
   const joy = $('joy'), knob = $('joy-knob');
@@ -175,7 +204,7 @@ async function main() {
   function frame() {
     const dt = Math.min(clock.getDelta(), 0.1);
     player.update(dt);
-    env.update(dt, player.pos, terrain.groundMats, terrain.waterMat, bld.wallMat);
+    env.update(dt, player.pos, terrain.groundMats, terrain.water, bld.wallMat);
     landmarks.update(dt, env, camera);
 
     hudT -= dt;
@@ -183,6 +212,8 @@ async function main() {
       hudT = 0.25;
       $('clock').textContent = env.clockString();
       $('weather').textContent = env.raining ? '🌧️ Rain' : env.night > 0.5 ? '🌙 Clear' : '☀️ Clear';
+      const alt = Math.max(0, Math.round(player.pos.y - world.ground(player.pos.x, player.pos.z)));
+      $('alt').textContent = player.flying ? `🕊️ ${alt}m` : '';
       let near = null, nd = Infinity;
       for (const p of PLACES) {
         const [x, z] = placeXZ(data, p);
@@ -197,7 +228,7 @@ async function main() {
     }
     if (toastT > 0) { toastT -= dt; if (toastT <= 0) $('toast').classList.remove('show'); }
     mini.draw(player.pos.x, player.pos.z, player.firstPerson ? player.heading : player.yaw);
-    renderer.render(scene, camera);
+    composer.render();
     requestAnimationFrame(frame);
   }
   frame();
